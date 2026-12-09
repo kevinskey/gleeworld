@@ -1,52 +1,103 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// Plain stub rather than vi.fn(): this Vitest reports errors thrown inside a
-// spy implementation even when the code under test catches them, and the
-// fail-closed path is exactly what we need to exercise.
-const state = vi.hoisted(() => ({
-  calls: [] as unknown[][],
-  impl: (() => Promise.resolve({ data: [], error: null })) as () => unknown,
+// The auth-listener helpers must never go through the supabase client: every
+// client query calls auth.getSession(), which takes the auth lock that
+// gotrue-js is still holding while it awaits onAuthStateChange listeners
+// (USER_UPDATED, TOKEN_REFRESHED). That deadlock is what left /reset-password
+// on "Updating Password..." forever. So the mock client throws on contact.
+const { touched } = vi.hoisted(() => ({
+  touched: () => {
+    throw new Error('supabase client used inside the auth listener (auth-lock deadlock)');
+  },
 }));
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
-    rpc: (...a: unknown[]) => {
-      state.calls.push(a);
-      return state.impl();
-    },
+    rpc: touched,
+    from: touched,
+    auth: { getSession: touched },
   },
+  SUPABASE_URL: 'https://sb.test',
+  SUPABASE_PUBLISHABLE_KEY: 'anon-key',
+  getTenantHeaders: () => ({ 'x-tenant-slug': 'yo-doc' }),
 }));
 
-import { isMemberOfTenant } from '../tenantRedirect';
+import { isMemberOfTenant, resolveTenantHost } from '../tenantRedirect';
 
-describe('isMemberOfTenant', () => {
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+describe('isMemberOfTenant (lock-free)', () => {
+  const fetchMock = vi.fn();
   beforeEach(() => {
-    state.calls = [];
-    state.impl = () => Promise.resolve({ data: [], error: null });
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
   });
+  afterEach(() => vi.unstubAllGlobals());
 
-  it('is true when my_tenants lists the slug', async () => {
-    state.impl = () => Promise.resolve({ data: [{ slug: 'main' }, { slug: 'kevin' }], error: null });
-    expect(await isMemberOfTenant('kevin')).toBe(true);
-    expect(state.calls).toEqual([['my_tenants']]);
+  it('calls my_tenants over raw fetch with the session token it was handed', async () => {
+    fetchMock.mockResolvedValue(jsonResponse([{ slug: 'main' }, { slug: 'yo-doc' }]));
+
+    await expect(isMemberOfTenant('yo-doc', 'tok-123')).resolves.toBe(true);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://sb.test/rest/v1/rpc/my_tenants');
+    expect(init.method).toBe('POST');
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer tok-123');
+    expect(headers.apikey).toBe('anon-key');
+    expect(headers['x-tenant-slug']).toBe('yo-doc');
   });
 
   it('is false when the slug is not among the memberships', async () => {
-    state.impl = () => Promise.resolve({ data: [{ slug: 'main' }], error: null });
-    expect(await isMemberOfTenant('kevin')).toBe(false);
+    fetchMock.mockResolvedValue(jsonResponse([{ slug: 'main' }]));
+    await expect(isMemberOfTenant('yo-doc', 'tok')).resolves.toBe(false);
   });
 
-  it('fails closed on an RPC error', async () => {
-    state.impl = () => Promise.resolve({ data: null, error: { message: 'boom' } });
-    expect(await isMemberOfTenant('kevin')).toBe(false);
+  it('fails closed on an HTTP error or a network failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'nope' }, 401));
+    await expect(isMemberOfTenant('yo-doc', 'tok')).resolves.toBe(false);
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    await expect(isMemberOfTenant('yo-doc', 'tok')).resolves.toBe(false);
+    warn.mockRestore();
   });
 
-  it('fails closed when the call throws', async () => {
-    state.impl = () => { throw new Error('network'); };
-    expect(await isMemberOfTenant('kevin')).toBe(false);
+  it('is false without a token rather than falling back to the client', async () => {
+    await expect(isMemberOfTenant('yo-doc', '')).resolves.toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveTenantHost with a token (lock-free)', () => {
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reads gw_tenants over raw fetch and maps the row to a host', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse([{ slug: 'yo-doc', subdomain: 'yo-doc', custom_domain: 'yo-doc.com' }]),
+    );
+    await expect(resolveTenantHost('yo-doc', 'tok')).resolves.toBe('yo-doc.gleeworld.org');
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      'https://sb.test/rest/v1/gw_tenants?select=slug,subdomain,custom_domain&slug=eq.yo-doc&limit=1',
+    );
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok');
   });
 
-  it('is false for an empty slug without calling the server', async () => {
-    expect(await isMemberOfTenant('')).toBe(false);
-    expect(state.calls).toEqual([]);
+  it('falls back to <slug>.gleeworld.org when the lookup fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchMock.mockResolvedValue(jsonResponse({}, 500));
+    await expect(resolveTenantHost('yo-doc', 'tok')).resolves.toBe('yo-doc.gleeworld.org');
+    warn.mockRestore();
+  });
+
+  it('short-circuits main without any request', async () => {
+    await expect(resolveTenantHost('main', 'tok')).resolves.toBe('gleeworld.org');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

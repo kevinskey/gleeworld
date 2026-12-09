@@ -46,6 +46,10 @@ const TENANT_HEADERS = {
   ...(TENANT?.database ? { 'x-tenant-db': TENANT.database } : {}),
 };
 
+// The same headers for code that must call PostgREST WITHOUT going through
+// the supabase client (see restWithToken in lib/auth/tenantRedirect.ts).
+export const getTenantHeaders = (): Record<string, string> => ({ ...TENANT_HEADERS });
+
 // Import the supabase client like this:
 // import { supabase } from "@/integrations/supabase/client";
 

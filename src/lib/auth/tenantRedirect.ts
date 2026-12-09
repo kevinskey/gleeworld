@@ -20,7 +20,12 @@
 // MUST be reduced to a plain redirect — a token from project A is not
 // valid against project B.
 
-import { supabase } from '@/integrations/supabase/client';
+import {
+  supabase,
+  SUPABASE_URL,
+  SUPABASE_PUBLISHABLE_KEY,
+  getTenantHeaders,
+} from '@/integrations/supabase/client';
 
 const ROOT_DOMAIN = 'gleeworld.org';
 
@@ -85,20 +90,72 @@ export function tenantPublicHostFromRow(row: TenantHostRow | null, slug: string)
 }
 
 /**
+ * PostgREST call that never touches the auth client. For code that runs
+ * INSIDE a supabase.auth.onAuthStateChange listener.
+ *
+ * Every query through the supabase client first calls auth.getSession() to
+ * fetch the bearer token, and getSession() takes the auth client's internal
+ * lock. gotrue-js fires listeners — and awaits them — while that same lock
+ * is still held for USER_UPDATED (updateUser) and TOKEN_REFRESHED (the
+ * auto-refresh tick). A listener that awaits a client query is therefore
+ * waiting on a lock that is waiting on the listener, and the auth client is
+ * wedged for the life of the page: updateUser() never resolves, every later
+ * auth call queues behind it.
+ *
+ * That is what hung /reset-password on "Updating Password..." (yo-doc.com,
+ * 2026-12-09) for a member whose JWT named another of her tenants: the
+ * mismatch guard in AuthContext awaited isMemberOfTenant() on USER_UPDATED.
+ * Reproduced against @supabase/auth-js 2.70.0. The listener already holds
+ * the session, so send its access token by hand instead.
+ */
+async function restWithToken<T>(
+  path: string,
+  accessToken: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+      ...getTenantHeaders(),
+      ...((init.headers as Record<string, string> | undefined) ?? {}),
+    },
+  });
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+/**
  * Look up the tenant's host. Falls back to `<slug>.gleeworld.org` on any
  * failure — a wrong-but-plausible host beats blocking the redirect, since
  * the fallback is correct for the overwhelming majority of tenants.
+ *
+ * Pass `accessToken` when calling from an onAuthStateChange listener (see
+ * restWithToken). Without it the lookup goes through the supabase client,
+ * which is fine anywhere else.
  */
-export async function resolveTenantHost(slug: string): Promise<string> {
+export async function resolveTenantHost(slug: string, accessToken?: string): Promise<string> {
   if (slug === 'main') return ROOT_DOMAIN;
   try {
-    const { data, error } = await supabase
-      .from('gw_tenants')
-      .select('slug, subdomain, custom_domain')
-      .eq('slug', slug)
-      .maybeSingle();
-    if (error) throw error;
-    return tenantHostFromRow((data as TenantHostRow) ?? null, slug);
+    let row: TenantHostRow | null;
+    if (accessToken) {
+      const rows = await restWithToken<TenantHostRow[]>(
+        `gw_tenants?select=slug,subdomain,custom_domain&slug=eq.${encodeURIComponent(slug)}&limit=1`,
+        accessToken,
+      );
+      row = rows[0] ?? null;
+    } else {
+      const { data, error } = await supabase
+        .from('gw_tenants')
+        .select('slug, subdomain, custom_domain')
+        .eq('slug', slug)
+        .maybeSingle();
+      if (error) throw error;
+      row = (data as TenantHostRow) ?? null;
+    }
+    return tenantHostFromRow(row, slug);
   } catch (e) {
     console.warn('[auth] tenant host lookup failed, using default host', e);
     return tenantHostFromRow(null, slug);
@@ -116,13 +173,21 @@ export async function resolveTenantHost(slug: string): Promise<string> {
  *
  * Fails closed: any error reads as "not a member", which keeps the old
  * redirect behaviour.
+ *
+ * `accessToken` is required because the only caller is the auth listener,
+ * which must not go through the supabase client (see restWithToken).
  */
-export async function isMemberOfTenant(slug: string): Promise<boolean> {
-  if (!slug) return false;
+export async function isMemberOfTenant(slug: string, accessToken: string): Promise<boolean> {
+  if (!slug || !accessToken) return false;
   try {
-    const { data, error } = await supabase.rpc('my_tenants');
-    if (error) throw error;
-    return ((data ?? []) as Array<{ slug: string | null }>).some((t) => t.slug === slug);
+    // Deliberately not supabase.rpc(): this runs inside the auth listener,
+    // where the supabase client deadlocks. See restWithToken.
+    const data = await restWithToken<Array<{ slug: string | null }>>(
+      'rpc/my_tenants',
+      accessToken,
+      { method: 'POST', body: '{}' },
+    );
+    return (data ?? []).some((t) => t.slug === slug);
   } catch (e) {
     console.warn('[auth] membership lookup failed; treating as non-member', e);
     return false;

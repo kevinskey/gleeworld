@@ -226,7 +226,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                     // reasoning as the demo-viewer bypass above —
                     // current_tenant_id() resolves this subdomain's tenant
                     // from real membership, not the JWT claim.
-                    await isMemberOfTenant(expectedTenant)
+                    //
+                    // The session's own token is passed so the lookup never
+                    // goes through the supabase client. This listener runs
+                    // while gotrue-js still holds its auth lock (USER_UPDATED,
+                    // TOKEN_REFRESHED), and any client query inside it waits
+                    // on that lock forever — which is how /reset-password
+                    // hung on "Updating Password..." for a cross-tenant
+                    // member. Never await supabase.* in this callback.
+                    await isMemberOfTenant(expectedTenant, session.access_token)
                   ) {
                     console.info(`[auth] member of ${expectedTenant} (JWT tenant=${claims.tenant_slug}) — staying signed in`);
                   } else if (claims.tenant_slug && claims.tenant_slug !== expectedTenant && !isPlatformOwner && !isDemoViewer) {
@@ -236,8 +244,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                     // facing a second login form on their own site.
                     const accessToken = session.access_token;
                     const refreshToken = session.refresh_token;
-                    // Resolve the host while the session is still live.
-                    const host = await resolveTenantHost(claims.tenant_slug);
+                    // Resolve the host while the session is still live —
+                    // with the token in hand, for the same lock reason as
+                    // isMemberOfTenant above.
+                    const host = await resolveTenantHost(claims.tenant_slug, accessToken);
                     const target = buildTenantHandoffUrl(host, { accessToken, refreshToken });
                     // Deliberately NOT calling supabase.auth.signOut() here.
                     //
