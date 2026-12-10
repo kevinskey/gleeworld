@@ -11,6 +11,15 @@
 // the top with the "LCD" now-playing readout in the middle and search on the
 // right; below it a source list of playlists on the left and the song table
 // filling the rest.
+//
+// Below lg the iTunes layout does not survive a phone (Kevin, 2026-12-10:
+// the song table truncated every title to "You …" and once you scrolled the
+// picker away there was no way to tell which playlist you were in; "mimic
+// the Apple Music UI"). Phones and tablets get the Apple Music arrangement
+// of the same state: the playlist name as a large sticky title that is also
+// the picker, Play / Shuffle pills under it, artwork-style song rows with
+// the title on top and time · date underneath, a mini player docked above
+// the tab bar, and a full Now Playing sheet when you tap the mini player.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -44,7 +53,11 @@ import { useUserRole } from '@/hooks/useUserRole';
 import {
   Music, ListMusic, Loader2, Share2, Search, X, Play, Pause,
   SkipBack, SkipForward, Shuffle, Volume2, Plus, MoreHorizontal, Trash2,
+  ChevronDown, ArrowUpDown, Check,
 } from 'lucide-react';
+import {
+  Drawer, DrawerContent, DrawerDescription, DrawerTitle,
+} from '@/components/ui/drawer';
 import { toast } from 'sonner';
 import { JukeboxShareDialog, type SharableJukeboxPlaylist } from '@/components/jukebox/JukeboxShareDialog';
 import {
@@ -91,6 +104,47 @@ function clock(sec: number): string {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 }
 
+/** "Feb 12, 2015" from the YYYY-MM-DD upload_date. The raw ISO string is
+ *  kept for sorting; this is only how it reads. */
+function formatUploadDate(iso: string | null): string {
+  if (!iso) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return iso;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+/** "45 min" / "1 hr 12 min" for a list's total length. */
+function formatTotal(ms: number): string {
+  const min = Math.round(ms / 60000);
+  if (min < 1) return '';
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h > 0 ? `${h} hr${m ? ` ${m} min` : ''}` : `${m} min`;
+}
+
+/** Apple-Music-style "now playing" bars for the active row's artwork. */
+function PlayingBars() {
+  return (
+    <span className="flex items-end gap-0.5 h-4" aria-hidden>
+      {[0, 150, 300].map((delay) => (
+        <span
+          key={delay}
+          className="w-1 h-full origin-bottom bg-primary animate-equalizer"
+          style={{ animationDelay: `${delay}ms` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+const SORT_LABELS: Record<SortCol, string> = {
+  title: 'Name',
+  duration_ms: 'Time',
+  upload_date: 'Date added',
+};
+
 export default function JukeboxPage() {
   const { settings } = useBrandingSettings();
   const { isAdmin, isSuperAdmin } = useUserRole();
@@ -104,6 +158,7 @@ export default function JukeboxPage() {
   const [creating, setCreating] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [deleting, setDeleting] = useState<Playlist | null>(null);
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
 
   // ----- data ---------------------------------------------------------
   // RLS gates the rows (20261005150000): an admin gets the whole library, a
@@ -189,6 +244,10 @@ export default function JukeboxPage() {
       .filter((t): t is Track => !!t);
   }, [source, tracks, membership, trackById]);
 
+  const sourceLabel = source.kind === 'library'
+    ? (canManage ? 'All songs' : 'Shared with me')
+    : (visible.find((p) => p.id === source.id)?.title ?? 'Playlist');
+
   const q = query.trim().toLowerCase();
   const shown = useMemo(() => {
     const filtered = q ? sourceTracks.filter((t) => t.title.toLowerCase().includes(q)) : sourceTracks;
@@ -205,6 +264,9 @@ export default function JukeboxPage() {
   // The queue is the table as it looked when play started, so later searches
   // and re-sorts don't yank the running order out from under the listener.
   const [queue, setQueue] = useState<Track[]>([]);
+  // Name of the list the queue was taken from, so the now-playing strip can
+  // say "from Spring tour" even after the listener browses elsewhere.
+  const [queueLabel, setQueueLabel] = useState('');
   const [current, setCurrent] = useState<Track | null>(null);
   const [playing, setPlaying] = useState(false);
   const [shuffle, setShuffle] = useState(false);
@@ -261,6 +323,7 @@ export default function JukeboxPage() {
       unlocked.current = true;
     }
     setQueue(fromList);
+    setQueueLabel(sourceLabel);
     setCurrent(track);
     setPlaying(true);
   };
@@ -404,8 +467,68 @@ export default function JukeboxPage() {
   // Yo Player and change the font to something in script") — it deliberately
   // does NOT derive from org_name the way the old "<org> Player" title did.
   const playerTitle = 'Yo Player';
-  const currentPlaylistTitle =
-    source.kind === 'playlist' ? visible.find((p) => p.id === source.id)?.title : null;
+  const currentPlaylistTitle = source.kind === 'playlist' ? sourceLabel : null;
+
+  const seekTo = (pct: number) => {
+    const el = audioRef.current;
+    if (el && durationSec) el.currentTime = (pct / 100) * durationSec;
+  };
+
+  const rowActions = (t: Track) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="h-9 w-9 lg:h-7 lg:w-7"
+          aria-label={`Actions for ${t.title}`}>
+          <MoreHorizontal className="w-4 h-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuLabel>Add to playlist</DropdownMenuLabel>
+        {playlists.length === 0 && (
+          <DropdownMenuItem disabled>No playlists yet</DropdownMenuItem>
+        )}
+        {playlists.map((p) => (
+          <DropdownMenuItem key={p.id} onClick={() => void addToPlaylist(t, p.id)}>
+            <ListMusic className="w-4 h-4 mr-2" /> {p.title}
+          </DropdownMenuItem>
+        ))}
+        {source.kind === 'playlist' && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className="text-destructive focus:text-destructive"
+              onClick={() => void removeFromPlaylist(t, source.id)}
+            >
+              <Trash2 className="w-4 h-4 mr-2" /> Remove from this playlist
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const sourceTotal = useMemo(
+    () => formatTotal(sourceTracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0)),
+    [sourceTracks],
+  );
+
+  // The Apple Music "Play" pill: resume if this list is already what is
+  // playing, otherwise start it from the top.
+  const playList = () => {
+    if (current && queueLabel === sourceLabel) { toggle(); return; }
+    if (shown.length > 0) play(shown[0]);
+  };
+  const shuffleList = () => {
+    if (shown.length === 0) return;
+    setShuffle(true);
+    play(shown[Math.floor(Math.random() * shown.length)]);
+  };
+
+  const emptyMessage = q
+    ? `Nothing matches “${query.trim()}”.`
+    : source.kind === 'playlist'
+      ? (canManage ? 'This playlist is empty — add songs from All songs.' : 'This playlist is empty.')
+      : (canManage ? 'No songs in the library yet.' : 'No music has been shared with you yet.');
 
   return (
     <UniversalLayout showHeader={false} showFooter={false}>
@@ -413,6 +536,11 @@ export default function JukeboxPage() {
         <DashboardPageShell
           title={playerTitle}
           titleClassName="font-script !text-[1.9rem] sm:!text-[2.6rem]"
+          // Fills the scroll area so the sticky mini player at the end of
+          // the page docks to the bottom even when a playlist is short, and
+          // drops the shell's bottom padding below lg so the bar sits flush
+          // against the tab bar when the list is scrolled to its end.
+          className="min-h-full flex flex-col pb-0 lg:pb-10"
           subtitle={canManage
             ? `${tracks.length} songs in the library, streamed from your own archive.`
             : `${tracks.length} song${tracks.length === 1 ? '' : 's'} shared with you.`}
@@ -426,8 +554,11 @@ export default function JukeboxPage() {
             onPause={() => setPlaying(false)}
           />
 
-          {/* -------- transport bar: controls | LCD | volume + search ---- */}
-          <Card className={`${SOFT_CARD} mb-4`} style={SOFT_CARD_STYLE}>
+          {/* -------- transport bar: controls | LCD | volume + search ----
+              lg+ only. Phones get the sticky strip further down instead:
+              this bar wraps onto three lines on a 390px screen and then
+              scrolls out of view the moment you look at the songs. */}
+          <Card className={`${SOFT_CARD} mb-4 hidden lg:block`} style={SOFT_CARD_STYLE}>
             <CardContent className="p-3 flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-1">
                 <Button variant="ghost" size="icon" aria-label="Previous song"
@@ -466,10 +597,7 @@ export default function JukeboxPage() {
                         value={[durationSec ? (elapsed / durationSec) * 100 : 0]}
                         max={100} step={0.1} aria-label="Seek"
                         className="flex-1"
-                        onValueChange={([v]) => {
-                          const el = audioRef.current;
-                          if (el && durationSec) el.currentTime = (v / 100) * durationSec;
-                        }}
+                        onValueChange={([v]) => seekTo(v)}
                       />
                       <span className="text-xs tabular-nums text-muted-foreground w-12 text-left">
                         −{clock(Math.max(0, durationSec - elapsed))}
@@ -513,56 +641,165 @@ export default function JukeboxPage() {
             </CardContent>
           </Card>
 
-          {/* Mobile source picker. The rail card below is lg-only: stacked
-              above the table it buried the songs under the whole playlist
-              list, and picking a playlist meant scrolling to the bottom to
-              see it (Kevin, 2026-10-13). */}
-          <div className="lg:hidden mb-3 flex items-center gap-2">
-            <Select
-              value={source.kind === 'playlist' ? source.id : 'library'}
-              onValueChange={(v) =>
-                setSource(v === 'library' ? { kind: 'library' } : { kind: 'playlist', id: v })}
-            >
-              <SelectTrigger className="flex-1 min-w-0" aria-label="Choose library or playlist">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="library">
-                  {canManage ? 'All songs' : 'Shared with me'} ({tracks.length})
-                </SelectItem>
-                {visible.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.title} ({membership.get(p.id)?.length ?? 0})
+          {/* -------- phone / tablet header (below lg) --------------------
+              Apple Music's playlist screen: the list's name is the large
+              title (here it is also the picker — tap it to switch lists),
+              a "12 songs · 45 min" line, then Play and Shuffle pills. The
+              title row is sticky inside the shell's scrolling <main>, the
+              way Apple Music's nav bar keeps the playlist name once the
+              header scrolls away, so you always know which list this is. */}
+          <div className="lg:hidden">
+            {/* -top / pt pairs cancel DashboardShell's main pt-3 sm:pt-4:
+                sticky edges are measured from the scroll container's content
+                box, so a plain top-0 would stop 12px short and let rows show
+                through the gap above the title. */}
+            <div className="sticky -top-3 sm:-top-4 z-20 -mx-4 sm:-mx-6 px-4 sm:px-6 pt-3 sm:pt-4 -mt-3 sm:-mt-4 pb-1 bg-background/95 backdrop-blur flex items-center gap-1">
+              <Select
+                value={source.kind === 'playlist' ? source.id : 'library'}
+                onValueChange={(v) =>
+                  setSource(v === 'library' ? { kind: 'library' } : { kind: 'playlist', id: v })}
+              >
+                <SelectTrigger
+                  className="flex-1 min-w-0 h-11 border-0 bg-transparent px-0 shadow-none focus:ring-0 focus:ring-offset-0 focus-visible:ring-2 [&>svg:last-child]:hidden"
+                  aria-label="Choose library or playlist"
+                >
+                  {/* A div, not a span: SelectTrigger line-clamps its child
+                      span, which turns a flex row into a -webkit-box and
+                      swallows the chevron. */}
+                  <div className="flex items-center gap-1.5 min-w-0 text-left">
+                    <span className="truncate text-2xl font-bold tracking-tight">{sourceLabel}</span>
+                    <ChevronDown className="w-5 h-5 text-primary shrink-0" aria-hidden />
+                  </div>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="library">
+                    {canManage ? 'All songs' : 'Shared with me'} ({tracks.length})
                   </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {canManage && (
-              <Button variant="outline" size="icon" aria-label="New playlist"
-                onClick={() => setCreating(true)}>
-                <Plus className="w-4 h-4" />
+                  {visible.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.title} ({membership.get(p.id)?.length ?? 0})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {canManage && (
+                <Button variant="ghost" size="icon" className="h-11 w-11 text-primary"
+                  aria-label="New playlist" onClick={() => setCreating(true)}>
+                  <Plus className="w-5 h-5" />
+                </Button>
+              )}
+              {/* Playlist actions fold into one menu, as in Apple Music, so
+                  the name keeps the row. */}
+              {canManage && source.kind === 'playlist' && currentPlaylistTitle && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" className="h-11 w-11 text-primary"
+                      aria-label={`Actions for ${currentPlaylistTitle}`}>
+                      <MoreHorizontal className="w-5 h-5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => setSharing({ id: source.id, title: currentPlaylistTitle })}>
+                      <Share2 className="w-4 h-4 mr-2" /> Share playlist
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      className="text-destructive focus:text-destructive"
+                      onClick={() => {
+                        const p = visible.find((x) => x.id === source.id);
+                        if (p) setDeleting(p);
+                      }}
+                    >
+                      <Trash2 className="w-4 h-4 mr-2" /> Delete playlist
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+
+            <p className="text-sm text-muted-foreground">
+              {sourceTracks.length} song{sourceTracks.length === 1 ? '' : 's'}
+              {sourceTotal ? ` · ${sourceTotal}` : ''}
+              {source.kind === 'playlist' && canManage && (shareMap.get(source.id)?.length ?? 0) > 0
+                ? ` · Shared with ${(shareMap.get(source.id) ?? []).map((x) => describeShare(x)).join(', ')}`
+                : ''}
+            </p>
+
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <Button
+                variant="secondary" size="lg"
+                className="h-11 rounded-full font-semibold text-primary"
+                disabled={shown.length === 0}
+                onClick={playList}
+              >
+                {current && queueLabel === sourceLabel && playing
+                  ? <><Pause className="w-4 h-4 mr-2" /> Pause</>
+                  : <><Play className="w-4 h-4 mr-2" /> Play</>}
               </Button>
-            )}
-            {canManage && source.kind === 'playlist' && currentPlaylistTitle && (
-              <>
-                <Button variant="outline" size="icon" aria-label={`Share ${currentPlaylistTitle}`}
-                  onClick={() => setSharing({ id: source.id, title: currentPlaylistTitle })}>
-                  <Share2 className="w-4 h-4" />
-                </Button>
-                <Button variant="outline" size="icon" aria-label={`Delete ${currentPlaylistTitle}`}
-                  onClick={() => {
-                    const p = visible.find((x) => x.id === source.id);
-                    if (p) setDeleting(p);
-                  }}>
-                  <Trash2 className="w-4 h-4" />
-                </Button>
-              </>
-            )}
+              <Button
+                variant="secondary" size="lg"
+                className="h-11 rounded-full font-semibold text-primary"
+                disabled={shown.length === 0}
+                onClick={shuffleList}
+              >
+                <Shuffle className="w-4 h-4 mr-2" /> Shuffle
+              </Button>
+            </div>
+
+            <div className="mt-3 flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Find in this list"
+                  aria-label="Search songs"
+                  className="pl-9 pr-10 h-11 rounded-full border-0 bg-muted"
+                />
+                {query && (
+                  <button
+                    type="button" onClick={() => setQuery('')} aria-label="Clear search"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              {/* Sorting lives in the table headers on desktop; here it is a
+                  menu so a phone keeps it without a header row. */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" className="h-11 w-11 shrink-0 rounded-full bg-muted text-primary"
+                    aria-label={`Sort by ${SORT_LABELS[sort.col]}, ${sort.dir === 1 ? 'ascending' : 'descending'}`}>
+                    <ArrowUpDown className="w-4 h-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+                  {(Object.keys(SORT_LABELS) as SortCol[]).map((col) => (
+                    <DropdownMenuItem
+                      key={col}
+                      onClick={() => setSort((x) => ({ col, dir: x.col === col ? (x.dir === 1 ? -1 : 1) : (col === 'upload_date' ? -1 : 1) }))}
+                    >
+                      <span className="w-4 mr-2 inline-flex justify-center">
+                        {sort.col === col && <Check className="w-4 h-4" aria-hidden />}
+                      </span>
+                      {SORT_LABELS[col]}
+                      {sort.col === col && (
+                        <span className="ml-auto pl-3 text-xs text-muted-foreground">
+                          {sort.dir === 1 ? 'A → Z' : 'Z → A'}
+                        </span>
+                      )}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </div>
 
           {/* -------- source list | song table --------------------------- */}
           <div
-            className="grid gap-4 lg:gap-2 lg:grid-cols-[var(--rail-w)_10px_minmax(0,1fr)] items-start"
+            className="grid gap-4 lg:gap-2 lg:grid-cols-[var(--rail-w)_10px_minmax(0,1fr)] items-start mb-6 lg:mb-0"
             style={{ '--rail-w': `${railWidth}px` } as React.CSSProperties}
           >
             <Card className={`hidden lg:block ${SOFT_CARD}`} style={SOFT_CARD_STYLE}>
@@ -660,15 +897,58 @@ export default function JukeboxPage() {
                     <Loader2 className="w-4 h-4 animate-spin" /> Loading the library…
                   </div>
                 ) : shown.length === 0 ? (
-                  <div className="py-10 text-center text-sm text-muted-foreground">
-                    {q
-                      ? `Nothing matches “${query.trim()}”.`
-                      : source.kind === 'playlist'
-                        ? (canManage ? 'This playlist is empty — add songs from All songs.' : 'This playlist is empty.')
-                        : (canManage ? 'No songs in the library yet.' : 'No music has been shared with you yet.')}
+                  <div className="py-10 px-4 text-center text-sm text-muted-foreground">
+                    {emptyMessage}
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <>
+                  {/* Phone / tablet rows, Apple Music style: a square
+                      artwork tile (we have no cover art, so it carries the
+                      note — or the moving bars when the row is playing),
+                      the title on top with time · date underneath, and a
+                      hairline that starts after the tile. */}
+                  <ul className="lg:hidden" aria-label={`${sourceLabel} songs`}>
+                    {shown.map((t) => {
+                      const active = current?.id === t.id;
+                      const meta = [formatDuration(t.duration_ms), formatUploadDate(t.upload_date)]
+                        .filter(Boolean).join(' · ');
+                      return (
+                        <li key={t.id} className="group flex items-center pl-4">
+                          <button
+                            type="button"
+                            onClick={() => (active ? toggle() : play(t))}
+                            aria-current={active ? 'true' : undefined}
+                            className="flex-1 min-w-0 flex items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                          >
+                            <span className={`my-1.5 w-12 h-12 shrink-0 flex items-center justify-center ${
+                              active ? 'bg-primary/10' : 'bg-muted'
+                            }`}>
+                              {active
+                                ? (playing
+                                    ? <PlayingBars />
+                                    : <Pause className="w-5 h-5 text-primary" aria-label="Paused" />)
+                                : <Music className="w-5 h-5 text-muted-foreground" aria-hidden />}
+                            </span>
+                            <span className="min-w-0 flex-1 py-3 border-b border-border group-last:border-b-0">
+                              <span className={`block text-base leading-tight line-clamp-2 ${active ? 'text-primary' : ''}`}>
+                                {t.title}
+                              </span>
+                              {meta && (
+                                <span className="block mt-0.5 text-xs tabular-nums text-muted-foreground truncate">{meta}</span>
+                              )}
+                            </span>
+                          </button>
+                          <span className="self-stretch flex items-center pr-2 border-b border-border group-last:border-b-0">
+                            {canManage
+                              ? rowActions(t)
+                              : <span className="w-2" aria-hidden />}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  <div className="hidden lg:block overflow-x-auto">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -705,40 +985,11 @@ export default function JukeboxPage() {
                                 {formatDuration(t.duration_ms)}
                               </TableCell>
                               <TableCell className="text-xs tabular-nums text-muted-foreground whitespace-nowrap">
-                                {t.upload_date ?? ''}
+                                {formatUploadDate(t.upload_date)}
                               </TableCell>
                               {canManage && (
                                 <TableCell onClick={(e) => e.stopPropagation()}>
-                                  <DropdownMenu>
-                                    <DropdownMenuTrigger asChild>
-                                      <Button variant="ghost" size="icon" className="h-7 w-7"
-                                        aria-label={`Actions for ${t.title}`}>
-                                        <MoreHorizontal className="w-4 h-4" />
-                                      </Button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end">
-                                      <DropdownMenuLabel>Add to playlist</DropdownMenuLabel>
-                                      {playlists.length === 0 && (
-                                        <DropdownMenuItem disabled>No playlists yet</DropdownMenuItem>
-                                      )}
-                                      {playlists.map((p) => (
-                                        <DropdownMenuItem key={p.id} onClick={() => void addToPlaylist(t, p.id)}>
-                                          <ListMusic className="w-4 h-4 mr-2" /> {p.title}
-                                        </DropdownMenuItem>
-                                      ))}
-                                      {source.kind === 'playlist' && (
-                                        <>
-                                          <DropdownMenuSeparator />
-                                          <DropdownMenuItem
-                                            className="text-destructive focus:text-destructive"
-                                            onClick={() => void removeFromPlaylist(t, source.id)}
-                                          >
-                                            <Trash2 className="w-4 h-4 mr-2" /> Remove from this playlist
-                                          </DropdownMenuItem>
-                                        </>
-                                      )}
-                                    </DropdownMenuContent>
-                                  </DropdownMenu>
+                                  {rowActions(t)}
                                 </TableCell>
                               )}
                             </TableRow>
@@ -747,16 +998,121 @@ export default function JukeboxPage() {
                       </TableBody>
                     </Table>
                   </div>
+                  </>
                 )}
               </CardContent>
             </Card>
           </div>
 
           {currentPlaylistTitle && (
-            <p className="mt-2 text-xs text-muted-foreground">
+            <p className="hidden lg:block mt-2 text-xs text-muted-foreground">
               Showing “{currentPlaylistTitle}”.
             </p>
           )}
+
+          {/* -------- mini player (below lg) ------------------------------
+              Docked above the tab bar like Apple Music's: artwork, title,
+              play/pause, next. Tap anywhere else on it for the full Now
+              Playing sheet. Sticky at the end of the page rather than
+              fixed so it never covers the sidebar on a tablet. bottom-0 is
+              already above the tab bar: sticky edges are measured from the
+              scroll container's content box, and DashboardShell's main
+              pads the bar's height below that.
+              The page shell drops its bottom padding below lg (see its
+              className) so the bar sits flush when the list is scrolled to
+              its end. The inner pr-12 keeps the next button clear of the
+              assistant mic that floats at the right edge. */}
+          {current && (
+            <div className="lg:hidden sticky bottom-0 z-20 mt-auto -mx-4 sm:-mx-6">
+              <div
+                className="relative flex items-center gap-3 py-2 pl-3 sm:pl-5 pr-12 bg-card border-t border-border"
+                style={{ boxShadow: 'var(--shadow-hover)' }}
+              >
+                <div
+                  className="absolute left-0 top-0 h-0.5 bg-primary"
+                  style={{ width: `${durationSec ? (elapsed / durationSec) * 100 : 0}%` }}
+                  aria-hidden
+                />
+                <button
+                  type="button"
+                  onClick={() => setNowPlayingOpen(true)}
+                  aria-label={`Now playing: ${current.title}. Open player`}
+                  className="flex-1 min-w-0 flex items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="w-10 h-10 shrink-0 flex items-center justify-center bg-primary/10">
+                    {playing ? <PlayingBars /> : <Music className="w-5 h-5 text-primary" aria-hidden />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium truncate">{current.title}</span>
+                    <span className="block text-xs text-muted-foreground truncate">{queueLabel}</span>
+                  </span>
+                </button>
+                <Button variant="ghost" size="icon" className="h-11 w-11"
+                  aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>
+                  {playing ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
+                </Button>
+                <Button variant="ghost" size="icon" className="h-11 w-11"
+                  aria-label="Next song" onClick={() => step(1)}>
+                  <SkipForward className="w-6 h-6" />
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <Drawer open={nowPlayingOpen} onOpenChange={setNowPlayingOpen}>
+            <DrawerContent className="lg:hidden">
+              <div className="px-6 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] flex flex-col items-center">
+                <div className="w-full max-w-[280px] aspect-square flex items-center justify-center bg-primary/10"
+                  style={{ boxShadow: 'var(--shadow-card)' }}>
+                  <Music className="w-20 h-20 text-primary" aria-hidden />
+                </div>
+                <DrawerTitle className="mt-6 w-full text-center text-xl font-semibold truncate">
+                  {current?.title ?? 'Not playing'}
+                </DrawerTitle>
+                <DrawerDescription className="mt-1 w-full text-center truncate">
+                  {current ? `${shuffle ? 'Shuffling' : 'Playing from'} ${queueLabel}` : ''}
+                </DrawerDescription>
+
+                <div className="mt-6 w-full">
+                  <Slider
+                    value={[durationSec ? (elapsed / durationSec) * 100 : 0]}
+                    max={100} step={0.1} aria-label="Seek"
+                    onValueChange={([v]) => seekTo(v)}
+                  />
+                  <div className="mt-1.5 flex justify-between text-xs tabular-nums text-muted-foreground">
+                    <span>{clock(elapsed)}</span>
+                    <span>−{clock(Math.max(0, durationSec - elapsed))}</span>
+                  </div>
+                </div>
+
+                <div className="mt-4 w-full flex items-center justify-between">
+                  <Button
+                    variant="ghost" size="icon"
+                    className={`h-12 w-12 rounded-full ${shuffle ? 'bg-primary/10 text-primary' : 'text-muted-foreground'}`}
+                    aria-label="Shuffle" aria-pressed={shuffle}
+                    onClick={() => setShuffle((x) => !x)}
+                  >
+                    <Shuffle className="w-5 h-5" />
+                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button variant="ghost" size="icon" className="h-14 w-14 rounded-full"
+                      aria-label="Previous song" disabled={!current} onClick={() => step(-1)}>
+                      <SkipBack className="w-8 h-8" />
+                    </Button>
+                    <Button variant="default" size="icon" className="h-16 w-16 rounded-full"
+                      aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>
+                      {playing ? <Pause className="w-8 h-8" /> : <Play className="w-8 h-8 ml-1" />}
+                    </Button>
+                    <Button variant="ghost" size="icon" className="h-14 w-14 rounded-full"
+                      aria-label="Next song" disabled={!current} onClick={() => step(1)}>
+                      <SkipForward className="w-8 h-8" />
+                    </Button>
+                  </div>
+                  <span className="w-12" aria-hidden />
+                </div>
+              </div>
+            </DrawerContent>
+          </Drawer>
 
           <JukeboxShareDialog
             playlist={sharing}
