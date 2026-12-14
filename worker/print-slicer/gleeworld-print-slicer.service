@@ -1,0 +1,18 @@
+[Unit]
+Description=GleeWorld Print Slicer (OrcaSlicer CLI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/gleeworld-print-slicer
+EnvironmentFile=/etc/gleeworld-print-slicer.env
+ExecStart=/usr/bin/node index.js
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

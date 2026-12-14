@@ -14,7 +14,7 @@ import {
   Church, Route as RouteIcon, ScanLine, Megaphone, Heart, Newspaper, Store, ShoppingBag,
   Shirt, Ticket, DollarSign, Wallet, Users, Settings, TrendingUp, Sparkles,
   PenLine, NotebookPen, BookOpen, HeartHandshake, Armchair, CreditCard, Receipt,
-  HandHeart, ConciergeBell, QrCode, Award,
+  HandHeart, ConciergeBell, QrCode, Award, Printer,
   type LucideIcon, FileText } from 'lucide-react';
 
 export type NavSectionKey =
@@ -107,6 +107,7 @@ export const NAV_CATALOG: CatalogEntry[] = [
   // Make
   { key: 'studio',      to: '/studio',                label: 'Studio',      icon: Disc3,  section: 'make', tone: 'bg-sky-50 text-sky-600',   tourId: 'nav-studio', gate: { module: 'studio' } },
   { key: 'video',       to: '/video',                 label: 'Videos',      icon: Film,   section: 'make', tone: 'bg-pink-50 text-pink-600', tourId: 'nav-video' },
+  { key: 'print-studio', to: '/print-studio',         label: '3D Print',    icon: Printer, section: 'make', tone: 'bg-orange-50 text-orange-600', tourId: 'nav-print-studio', gate: { module: 'print_studio' } },
   // 'youtube' nav entry removed 2026-07-22 — /youtube now redirects to /video,
   // which hosts the multi-provider Video Library (paste any streaming URL,
   // upload files, tabs/tags/filters, share, playlists).

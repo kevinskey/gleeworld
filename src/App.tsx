@@ -374,6 +374,7 @@ const ProviderDashboard = lazy(() => import("./components/providers/ProviderDash
 import { AdminOnlyRoute } from "./components/auth/AdminOnlyRoute";
 import { ProfileCompletionGuard } from "./components/auth/ProfileCompletionGuard";
 const TimesheetPage = lazy(() => import("./pages/TimesheetPage"));
+const PrintStudioPage = lazy(() => import("./pages/dashboard/PrintStudioPage"));
 const BownaScholarLanding = lazy(() => import("./pages/BownaScholarLanding"));
 const SMSTest = lazy(() => import("./pages/SMSTest"));
 const MemberExitInterview = lazy(() => import("./pages/MemberExitInterview"));
@@ -2234,6 +2235,14 @@ const App = () => {
                     <UniversalLayout><Profile /></UniversalLayout>
                   </ProtectedRoute>
                 }
+                />
+                <Route
+                  path="/print-studio"
+                  element={
+                    <ProtectedRoute>
+                      <PrintStudioPage />
+                    </ProtectedRoute>
+                  }
                 />
                 <Route
                   path="/timesheet" 

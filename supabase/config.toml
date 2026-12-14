@@ -430,3 +430,6 @@ verify_jwt = false
 
 [functions.terminal-register-reader]
 verify_jwt = false
+
+[functions.print-bridge]
+verify_jwt = false

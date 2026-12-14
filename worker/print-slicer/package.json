@@ -1,0 +1,17 @@
+{
+  "name": "gleeworld-print-slicer",
+  "version": "1.0.0",
+  "description": "Polls gw_print_jobs for queued jobs, slices the design's 3MF with OrcaSlicer's CLI for the target printer, and uploads the G-code for the LAN bridge to pick up.",
+  "main": "index.js",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node index.js",
+    "check": "node --check index.js && node --check slicer.js && node --check storage.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "pg": "^8.13.0",
+    "ws": "^8.18.0"
+  }
+}
