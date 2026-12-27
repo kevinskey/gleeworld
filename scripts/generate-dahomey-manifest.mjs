@@ -176,10 +176,14 @@ const READS = {
     {
       kind: 'table',
       endpoint: '/rest/v1/gw_calendars',
-      filters: ['id'],
-      select: ['id', 'name', 'color', 'is_default'],
+      filters: ['id', 'is_visible', 'is_default'],
+      select: ['id', 'name', 'description', 'color', 'is_default', 'is_visible'],
       summarizable: true,
-      notes: 'Confirm column names against the live schema before relying on them.',
+      notes:
+        'Columns verified against the generated Database types. color and name are NOT NULL; '
+        + 'description may be null. is_visible is GleeWorld\'s own show/hide preference for the '
+        + 'calendar — honour it when listing calendars, but do not treat it as access control. '
+        + 'created_by is a user id: resolve or omit, never show raw.',
     },
   ],
   'concert-ticket-requests': [
