@@ -204,10 +204,17 @@
             "category",
             "status",
             "calendar_id",
-            "image_url"
+            "image_url",
+            "is_recurring",
+            "parent_event_id",
+            "recurrence_type",
+            "recurrence_interval",
+            "recurrence_days_of_week",
+            "recurrence_end_date",
+            "max_occurrences"
           ],
           "summarizable": true,
-          "notes": "Filter is_private=false unless the user is the owner. Recurring events are stored as a rule (recurrence_rule/recurrence_type), not expanded rows — expand client-side or the agenda will miss occurrences. Do not select attendance_* or event_qr_token."
+          "notes": "Filter is_private=false unless the user is the owner. Do not select attendance_* or event_qr_token. RECURRENCE IS MATERIALISED, NOT A RULE TO EXPAND: the create_recurring_event_instances RPC INSERTs each occurrence as its own gw_events row at write time, with parent_event_id referencing the first occurrence (ON DELETE CASCADE). A plain start_date range query therefore already returns every occurrence — expanding the recurrence fields client-side would double-count. Use them only to label a series (\"repeats weekly\") and to group children under parent_event_id; the parent row is itself the first occurrence, not a separate template. Field formats: recurrence_type is one of daily | weekly | monthly (the RPC raises on anything else) and is NULL for a non-repeating event — the UI's \"never\" is stored as NULL, and its \"weekdays\" option is normalised to weekly with days [1,2,3,4,5]. recurrence_days_of_week is integer[] matching Postgres EXTRACT(DOW), 0=Sunday..6=Saturday, and applies to weekly only. recurrence_interval is \"every N\" days/weeks/months. recurrence_end_date is a timestamptz bound and max_occurrences caps the generated count; because generation already happened, neither predicts rows that are not in the table."
         },
         {
           "kind": "table",
@@ -422,10 +429,12 @@
             "is_public",
             "is_featured",
             "created_at",
-            "view_count"
+            "view_count",
+            "file_url",
+            "thumbnail_url"
           ],
           "summarizable": true,
-          "notes": "Always filter is_deleted=false — it is a soft-delete flag, not enforced by the view. file_url/file_path resolve against the media-library storage bucket; request access per file rather than storing paths. uploaded_by is a user id: resolve or omit, never show raw."
+          "notes": "Always filter is_deleted=false — it is a soft-delete flag, not enforced by the view. There is no signing step here and none is needed: the media-library bucket is created public (storage.buckets public=true), GleeWorld stores getPublicUrl output in file_url, and renders it directly. Use file_url as-is. Two consequences: the row-level is_public flag governs listing, not file access, so anything in this bucket is readable by anyone holding the URL — do not treat a private-looking row as protected, and do not re-publish these URLs anywhere public. uploaded_by is a user id: resolve or omit, never show raw."
         }
       ],
       "open": "https://gleeworld.org/dashboard?module=media-library",
@@ -512,10 +521,12 @@
             "audio_title",
             "audio_preview_url",
             "publisher",
-            "is_public"
+            "is_public",
+            "storage_bucket",
+            "storage_path"
           ],
           "summarizable": true,
-          "notes": "Use the browse view, never gw_sheet_music directly — it applies the sharing lanes. A score can be published yet unlisted, so absence from a result is not absence from the library. Do not select license_mode, license_seat_count, rights_status, purchase_price, donor_name, physical_location or storage_path: licensing and acquisition detail is not DaHomey's business."
+          "notes": "Use the browse view, never gw_sheet_music directly — it applies the sharing lanes. A score can be published yet unlisted, so absence from a result is not absence from the library. storage_bucket/storage_path are authorized for signing only: pass them to the signing endpoint, never render or log them. Do not select license_mode, license_seat_count, rights_status, purchase_price, donor_name or physical_location — licensing and acquisition detail is not DaHomey's business."
         },
         {
           "kind": "table",
@@ -526,12 +537,32 @@
           "select": [
             "id",
             "sheet_music_id",
-            "title",
-            "voice_part",
-            "duration_seconds"
+            "audio_title",
+            "label",
+            "kind",
+            "is_default",
+            "sort_order",
+            "audio_url"
           ],
           "summarizable": true,
-          "notes": "Playback URLs are presigned per request; do not cache or expose storage paths."
+          "notes": "Ordered by sort_order; is_default marks the track GleeWorld auto-selects. audio_url is a stored absolute URL that GleeWorld plays directly — no signing function covers this table (jukebox-track-url serves gw_jukebox_tracks only, which is what DaHomey's Yo Player already uses). There are no title/voice_part/duration columns: the label is audio_title or label, and kind distinguishes the recording type."
+        },
+        {
+          "kind": "storage-sign",
+          "endpoint": "/storage/v1/object/sign/{storage_bucket}/{storage_path}",
+          "method": "POST",
+          "request": {
+            "expiresIn": 3600
+          },
+          "response": {
+            "signedURL": "relative path — prefix with <api>/storage/v1 to fetch"
+          },
+          "filters": [],
+          "select": [
+            "signedURL"
+          ],
+          "summarizable": false,
+          "notes": "The authorized per-file access path for score PDFs. Called with the user's own token, so storage RLS decides — a 400/404 means not authorized, and must be surfaced as \"not available\", never retried with a different credential. GleeWorld signs for one hour (SetlistBuilder uses 3600). Always sign; never construct a bare public object URL. The sheet-music bucket's publicity has been toggled both ways across migrations, so its live state cannot be read off the repo — signing is correct either way, a public URL is not. Do not cache signed URLs past their expiry or persist them to browser storage."
         }
       ],
       "open": "https://gleeworld.org/dashboard?module=music-library",
