@@ -41,8 +41,23 @@ not in it. Fields per module:
 - `route` — a nicer dedicated landing page where one exists; prefer it over `open`
 - `permission`, `requiredRoles`, `requiredExecPositions` — GleeWorld's own gating,
   for display hints only. Never use them to decide access; RLS is the authority.
+- `stub` / `stubReason` — the module has no working data access. It renders nothing,
+  or renders hardcoded sample data. **Link only; never read, never summarise.**
+  Summarising one means reporting invented figures as fact.
+- `reads` — the scoped read contract, present on exactly the native and answer modules.
+  Each entry carries `kind`, `endpoint` (PostgREST path under the manifest's `api`
+  host), `filters` (the permitted query parameters), `select` (the allowlist of columns
+  safe to leave GleeWorld), `summarizable`, and `notes` with per-table traps. Request
+  only the listed columns — the allowlist exists because these tables also hold
+  licensing, acquisition, payment and PII columns that must not cross over.
+  `summarizable: false` means the rows may appear in a DaHomey view but must never be
+  placed in a prompt.
 
-Current shape: 35 modules, 30 active — 6 native, 4 answer, 25 handoff, 12 sensitive.
+Call every endpoint with the tenant-scoped token you already hold. RLS is the authority
+on access; the contract is about what is appropriate to request, not what is permitted.
+
+Current shape: 35 modules, 30 active — 4 native, 1 answer, 30 handoff; 13 sensitive,
+5 stubs.
 
 ## Build this
 
@@ -66,8 +81,10 @@ Current shape: 35 modules, 30 active — 6 native, 4 answer, 25 handoff, 12 sens
      `X-Frame-Options: SAMEORIGIN`, so **it cannot be framed** — do not attempt to add
      it to the Universe workspace or to `frame-src`. This is an external handoff.
    - `answer` → fetch a scoped read with the existing token and summarise in chat.
-   - `native` → build a DaHomey view. Start with `music-library`, `media-library`,
-     `read-music`; they follow paths Yo Player and the Viewer already prove.
+   - `native` → build a DaHomey view against that module's `reads`. Start with
+     `music-library` and `media-library`; they follow paths Yo Player and the Viewer
+     already prove. `concert-ticket-requests` is native but sensitive — render it,
+     never summarise it.
 
 5. **Enforce `sensitive` in code, not by convention.** Arturo runs on DeepSeek, so
    prompt content leaves our infrastructure. Rows from a `sensitive` module must never
