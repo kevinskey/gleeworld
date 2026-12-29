@@ -1,0 +1,26 @@
+name: DaHomey connected music provider
+on:
+  pull_request:
+    paths:
+      - 'src/lib/dahomeyEmbed*'
+      - 'src/components/dashboard/DashboardShell.tsx'
+      - 'src/components/layout/UniversalLayout.tsx'
+      - 'src/contexts/AuthContext.tsx'
+      - 'src/pages/AuthPage.tsx'
+      - 'src/integrations/supabase/client.ts'
+      - '.github/workflows/dahomey-connected-music.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --legacy-peer-deps
+      - run: npx vitest run src/lib/dahomeyEmbed.test.ts
+      - run: npm run build
