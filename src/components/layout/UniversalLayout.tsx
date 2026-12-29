@@ -1,3 +1,4 @@
+import { dahomeyEmbedded, isToolPath } from '@/lib/dahomeyEmbed';
 import { createContext, ReactNode, useContext } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -73,6 +74,9 @@ export const UniversalLayout = ({
     },
   });
   if (alreadyInsideLayout) return <>{children}</>;
+  if (dahomeyEmbedded && isToolPath(location.pathname)) return (
+    <UniversalLayoutNestedContext.Provider value={true}>{children}</UniversalLayoutNestedContext.Provider>
+  );
   // Branding owns the palette; the public-site theme is only the fallback for
   // tenants that haven't set branding colors yet — the same merge order
   // TenantThemeRoot uses. The shell tint is the ONLY color this layout

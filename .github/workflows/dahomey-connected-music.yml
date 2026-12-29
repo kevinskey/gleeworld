@@ -1,0 +1,50 @@
+name: DaHomey connected music provider
+on:
+  pull_request:
+    paths:
+      - 'src/lib/dahomeyEmbed*'
+      - 'src/components/dashboard/DashboardShell.tsx'
+      - 'src/components/layout/UniversalLayout.tsx'
+      - 'src/contexts/AuthContext.tsx'
+      - 'src/pages/AuthPage.tsx'
+      - 'src/integrations/supabase/client.ts'
+      - 'e2e/fixtures/studio-capture*'
+      - 'e2e/studio-record-save-fixture.mjs'
+      - 'src/lib/studio/**'
+      - 'src/lib/audio/sharedRecorder.ts'
+      - '.github/workflows/dahomey-connected-music.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --legacy-peer-deps
+      - run: npx vitest run src/lib/dahomeyEmbed.test.ts src/lib/studio
+      - run: npm run build
+  apple-record-save:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --legacy-peer-deps
+      - run: npx playwright install webkit
+      - name: Test actual embedded recorder and session storage against fixture API
+        run: |
+          npx vite --host 127.0.0.1 --port 4199 --strictPort > /tmp/studio-vite.log 2>&1 &
+          SERVER=$!
+          trap 'kill "$SERVER" 2>/dev/null || true' EXIT
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:4199/e2e/fixtures/studio-capture.html > /dev/null; then break; fi
+            sleep 1
+          done
+          node e2e/studio-record-save-fixture.mjs || { cat /tmp/studio-vite.log; exit 1; }

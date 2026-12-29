@@ -23,6 +23,7 @@ const UserNotificationsSection = lazy(() =>
   import('@/components/notifications/UserNotificationsSection').then(m => ({ default: m.UserNotificationsSection }))
 );
 import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { dahomeyEmbedded, isToolPath } from '@/lib/dahomeyEmbed';
 import { ProductTour } from '@/components/tour/ProductTour';
 import {
   Eye,
@@ -1245,6 +1246,11 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   // must run on every render regardless of nesting (rules-of-hooks), so
   // this early-out has to come after all of them, not before.
   if (alreadyInsideShell) return <>{children}</>;
+  if (dahomeyEmbedded && isToolPath(pathname)) return (
+    <DashboardShellNestedContext.Provider value={true}>
+      <main className="h-[100dvh] w-full min-w-0 overflow-auto bg-background text-foreground">{children}</main>
+    </DashboardShellNestedContext.Provider>
+  );
 
   return (
     <DashboardShellNestedContext.Provider value={true}>

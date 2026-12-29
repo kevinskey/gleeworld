@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Studio capture fixture</title>
+<button id="run" disabled>Record and save test take</button>
+<output id="result">Loading</output>
+<script>
+window.__TENANT_CONFIG__={tenant:'fixture',supabaseUrl:location.origin+'/fixture-api',supabaseAnonKey:'fixture-anon-key-not-a-live-credential'};
+</script>
+<script type="module" src="/e2e/fixtures/studio-capture.ts"></script>
