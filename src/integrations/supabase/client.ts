@@ -5,6 +5,7 @@
 // at its own database.
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
+import { dahomeyEmbedded } from '@/lib/dahomeyEmbed';
 
 declare global {
   interface Window {
@@ -54,10 +55,10 @@ export const supabase: any = createClient<Database>(SUPABASE_URL, SUPABASE_PUBLI
     // Guard for non-browser contexts (unit tests run under Node without
     // jsdom) — `localStorage` is a bare global with no `window.` prefix,
     // so referencing it directly throws ReferenceError outside a browser.
-    storage: typeof localStorage !== 'undefined' ? localStorage : undefined,
-    persistSession: true,
+    storage: !dahomeyEmbedded && typeof localStorage !== 'undefined' ? localStorage : undefined,
+    persistSession: !dahomeyEmbedded,
     autoRefreshToken: true,
-    detectSessionInUrl: true,
+    detectSessionInUrl: !dahomeyEmbedded,
     flowType: 'implicit'
   },
   db: {
