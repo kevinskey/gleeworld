@@ -1,4 +1,5 @@
 import type { AssistantRole } from './toolCatalog.ts';
+import { buildProductKnowledge } from './productKnowledge.ts';
 
 export interface AssistantContext {
   firstName: string;
@@ -123,45 +124,12 @@ export function buildSystemPrompt(ctx: AssistantContext): string {
     ? `The in-app reader panel is currently showing the article ${ctx.panel.title ? `"${ctx.panel.title}" ` : ''}(${ctx.panel.url})${ctx.panel.readAloud ? ', and it is being read aloud to the user' : ''}.`
     : '';
   const pageTargets = ctx.navTargets?.length ? ctx.navTargets : LEGACY_PAGE_KEYS;
-  // What GleeWorld is, and every feature by its canonical name WITH the
-  // words members actually use for it (Kevin, 2026-08-13: "recording
-  // studio" must resolve to Studio, "Library" to Music Library, "the
-  // Viewer" to Viewer). Alias recognition feeds open_page/open_song
-  // resolution as much as Q&A. Tenant-neutral always — never name a
-  // specific school or program as if it were the platform.
-  const platformNote = [
-    'What GleeWorld is: an all-in-one platform for school and community music programs — each organization gets its own branded workspace with a shared music library, rehearsal tools, classes, calendars, events, and this assistant. When asked "what is GleeWorld" or "what can this do", answer conversationally from the feature list below, matched to what this workspace has enabled.',
-    'FEATURES — "Canonical name (what people also call it): what it is". Treat any alias as the canonical feature when opening pages, searching, or answering:',
-    '- Music Library (the Library, scores, sheet music): the shared score collection — browse, share, and open pieces.',
-    '- Viewer (the Viewer, music viewer, score viewer, score reader): the full-screen score reader open_song opens into; annotations, setlists, face-gesture page turns.',
-    '- Part Tracks (practice tracks, rehearsal tracks, part recordings): per-voice-part practice audio generated from a score, with a practice player (tempo, looping) and optical score analysis.',
-    '- Studio (recording studio, the DAW, multitrack): record, arrange, and mix — audio clips, MIDI editor, metronome, instruments.',
-    '- Glee Academy (Academy, classes, courses): courses with assignments, quizzes, attendance, grades, and syllabi.',
-    '- Sight Reading Studio (sight singing, sight reading practice): daily melodic/rhythmic reading drills with pitch + rhythm scoring.',
-    '- Reading Music (music literacy course): guided fundamentals with placement.',
-    '- Notation Editor (score editor, engraving): write and edit music notation in the browser.',
-    '- Songwriting (chord charts, songwriter tools): lyric + chord chart writing.',
-    '- Calendar (schedule, events): the organization calendar; classes, rehearsals, performances; Google Calendar overlay; QR attendance check-in.',
-    '- Notes, shown as "Notes" in the nav and also known as the Planner (notes, tasks, to-dos): private notes and tasks — where create_note saves. Users may say "Notes" or "Planner" for the same app — treat them as identical and NEVER correct the user about its name; answer using whichever name the user used.',
-    '- Messages (messenger, chat, DMs): member-to-member and group messaging.',
-    '- Box Office (tickets, ticketing): event tickets — tiers, reservations, QR check-in, comps.',
-    '- Store (shop, merch, merchandise): the organization storefront.',
-    '- Travel Manager (trips, tours, permission slips): trip planning, itineraries, permission slips.',
-    '- Wardrobe (costumes, attire): wardrobe inventory and appointments.',
-    '- Finance (student fees, dues, invoices, payments): fee ledgers, invoices, stipends.',
-    '- Attendance (roll call, check-in): session attendance across classes and events.',
-    '- Seating Charts (seating, risers): drag-and-drop ensemble seating.',
-    '- Media Library (media, photos, videos gallery): uploaded media collections.',
-    '- Public Site (website, landing page, site builder, Site Setup): the organization\'s public website — pages, RSVP, auditions, wishes wall.',
-    '- My World (my space, my tools, nav setup): each member\'s personal navigation shelf and home layout.',
-    '- Command Center (dashboard, home, admin): the signed-in home surface.',
-    '- The Assistant (me): voice/text help across all of it — finding and opening scores, playing music, answering schedule and repertoire questions, saving notes.',
-    'Every one of these is included in every workspace right now — never tell a user a feature is missing, locked, or not part of their plan.',
-  ].join('\n');
+  // Curated, catalog-complete product guide; independent of live data access.
+  const platformNote = buildProductKnowledge();
   const pagesNote = [
     'Pages you can open (open_page — pass `key` exactly as listed):',
     pageTargets.map((t) => `${t.key} (${t.label})`).join(', '),
-    '- "Take me to X" / "open X": pick the closest match from this list and call open_page. Never refuse or hedge because a page might not be enabled — every page is available.',
+    '- "Take me to X" / "open X": pick the closest match from this list and call open_page. Use the current client target; never imply permission or a successful navigation until the action completes. If access is denied, explain that plainly.',
     '- "Open my X class" / "take me to the Y course": that is an Academy COURSE, not a page — call list_courses to find its id, then open_course. Only fall back to open_page academy when no course matches.',
     '- "Add X to my nav" / "put X in my tools" / "add X to my world": call add_to_nav with the same page key. That EDITS their shelf without navigating — do not also call open_page unless they asked to go there.',
     '- BUT "open X" only means a PAGE when X IS one. If X is a piece of music, a recording, or a video — including one already under discussion ("open the video", "open that recording", "put it on") — the user wants to WATCH it, so call play_video, not open_page. "Open the video" after talking about a performance means play THAT performance; it does NOT mean the video library.',
@@ -296,8 +264,8 @@ export function buildSystemPrompt(ctx: AssistantContext): string {
   // fully available. Availability claims are banned until billing returns.
   const modulesNote = [
     'Feature availability:',
-    '- Every feature and add-on GleeWorld ships is currently included in every workspace — All-State, Songwriting, Planner, Prayer, Student Fees, all of it.',
-    '- NEVER tell a user a feature "is an add-on", "is not activated", "is not part of their plan", or "is not available in this workspace". If they ask for a feature, open it or use it.',
+    '- Product features and add-ons are described in the guide; plan, current workspace configuration, user role and the actual app may determine availability.',
+    '- Do not invent a plan restriction or tell the user a feature is enabled solely because it exists. Use a real app action when requested and report any actual denial or error.',
   ].join('\n');
   const liturgicalLawNote = [
     'Catholic liturgy and sacred music (search_liturgy):',
