@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, useRef, ReactNode } from "react";
 import { User, Session } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
+import { dahomeyEmbedded } from '@/lib/dahomeyEmbed';
 import { isNativeApp, syncNativeTenant } from "@/lib/nativeTenant";
 import { resolveTenantHost, buildTenantHandoffUrl, isMemberOfTenant } from "@/lib/auth/tenantRedirect";
 import { tenantSwitchInFlight } from "@/lib/tenantSwitchFlag";
@@ -26,6 +27,7 @@ export const useAuth = () => {
 
 // Auth state cleanup utility
 const cleanupAuthState = () => {
+  if (dahomeyEmbedded) return;
   try {
     Object.keys(localStorage).forEach((key) => {
       if (key.startsWith('supabase.auth.') || key.includes('sb-')) {
@@ -50,6 +52,7 @@ const cleanupAuthState = () => {
 // tell "this device has never signed in" apart from "this device is signed in
 // but we haven't finished talking to GoTrue yet".
 const hasPersistedSession = () => {
+  if (dahomeyEmbedded) return false;
   try {
     return Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k));
   } catch {
@@ -231,6 +234,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                     console.info(`[auth] member of ${expectedTenant} (JWT tenant=${claims.tenant_slug}) — staying signed in`);
                   } else if (claims.tenant_slug && claims.tenant_slug !== expectedTenant && !isPlatformOwner && !isDemoViewer) {
                     console.warn(`[auth] tenant mismatch: jwt=${claims.tenant_slug} bootstrap=${expectedTenant}. Redirecting to their tenant.`);
+                    // The connected host is fixed by DaHomey's operator. Do not
+                    // send an embedded refresh token through a tenant handoff URL.
+                    // Reloading discards the isolated in-memory session.
+                    if (dahomeyEmbedded) {
+                      window.location.replace('/auth?mode=signin&embedTenantMismatch=1');
+                      return;
+                    }
                     // Capture the tokens BEFORE tearing the session down —
                     // they're what lets the user land signed in instead of
                     // facing a second login form on their own site.
@@ -319,9 +329,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       sessionStorage.removeItem('redirectAfterAuth');
       sessionStorage.setItem('explicit-signout', '1');
       
-      // Clear any stored auth tokens
+      // Never remove a separate browser session from an embedded workspace.
       try {
-        Object.keys(localStorage).forEach((key) => {
+        if (!dahomeyEmbedded) Object.keys(localStorage).forEach((key) => {
           if (key.startsWith('supabase.auth.') || key.includes('sb-')) {
             localStorage.removeItem(key);
           }
