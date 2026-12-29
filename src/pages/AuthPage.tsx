@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase, getTenantSlug } from '@/integrations/supabase/client';
 import { sendPasswordReset } from '@/lib/auth/sendPasswordReset';
 import { useAuth } from '@/contexts/AuthContext';
+import { dahomeyEmbedded, isToolPath } from '@/lib/dahomeyEmbed';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PublicLayout } from '@/components/layout/PublicLayout';
@@ -67,7 +68,7 @@ export default function AuthPage() {
   // traditional Sign in default so returning members aren't nudged
   // toward a duplicate account.
   const [isLogin, setIsLogin] = useState(() => {
-    if (typeof window === 'undefined') return true;
+    if (typeof window === 'undefined' || dahomeyEmbedded) return true;
     const mode = searchParams.get('mode');
     if (mode === 'signup' || mode === 'register') return false;
     if (mode === 'signin' || mode === 'login') return true;
@@ -91,8 +92,9 @@ export default function AuthPage() {
     const storedRedirect = sessionStorage.getItem('redirectAfterAuth');
     if (storedRedirect) {
       sessionStorage.removeItem('redirectAfterAuth');
-      return storedRedirect;
+      if (!dahomeyEmbedded || isToolPath(storedRedirect.split('?')[0])) return storedRedirect;
     }
+    if (dahomeyEmbedded) return '/studio';
 
     // Fall back to URL parameters
     const urlParams = new URLSearchParams(window.location.search);
@@ -419,6 +421,9 @@ export default function AuthPage() {
               )
             ) : (
               <>
+                {dahomeyEmbedded && searchParams.get('embedTenantMismatch') === '1' && (
+                  <p role="alert" className="text-sm text-amber-800 mb-3">This account belongs to a different GleeWorld workspace. Sign in to the connected workspace or ask the DaHomey owner to select the correct tenant.</p>
+                )}
                 {demoError && (
                   <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200">
                     <p className="text-xs text-amber-800 leading-relaxed">
@@ -526,7 +531,9 @@ export default function AuthPage() {
                 </form>
 
                 <div className="mt-5 text-center">
-                  {onDemoTenant ? (
+                  {dahomeyEmbedded ? (
+                    <p className="text-xs text-slate-600">Use your existing GleeWorld account.</p>
+                  ) : onDemoTenant ? (
                     <button
                       type="button"
                       onClick={() => setWorkspaceOpen(true)}
